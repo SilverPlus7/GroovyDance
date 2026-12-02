@@ -12,14 +12,14 @@
   #video, #overlay { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
   .mirror { transform:scaleX(-1); }
   #top { position:absolute; left:0; right:0; top:0; padding:max(10px, env(safe-area-inset-top)) 12px 0; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
-  .dot { width:34px; height:34px; border-radius:50%; background:rgba(255,255,255,.18); }
+  .dot { width:46px; height:46px; border-radius:50%; background:rgba(255,255,255,.18); }
   .dot.on { background:var(--cool); } .dot.on.b4 { background:var(--hot); }
   .tag { background:rgba(0,0,0,.6); padding:3px 9px; border-radius:8px; font-size:13px; color:var(--dim); }
   #frame.ok { color:#7CFFB2; } #frame.bad { color:var(--warn); }
-  #ghost { position:absolute; right:8px; top:calc(max(10px, env(safe-area-inset-top)) + 84px); width:44vw; max-width:300px; aspect-ratio:1; background:rgba(0,0,0,.45); border-radius:14px; }
+  #ghost { position:absolute; right:8px; top:calc(max(10px, env(safe-area-inset-top)) + 84px); width:54vw; max-width:360px; aspect-ratio:1; background:rgba(0,0,0,.45); border-radius:14px; }
   #big { position:absolute; left:12px; top:calc(max(10px, env(safe-area-inset-top)) + 84px); text-shadow:0 3px 12px #000; }
-  #score { font-size:120px; font-weight:800; line-height:.95; } #grade { font-size:28px; font-weight:700; letter-spacing:2px; }
-  #status { position:absolute; left:0; right:0; bottom:calc(86px + env(safe-area-inset-bottom)); padding:14px; text-align:center; font-size:30px; font-weight:700; text-shadow:0 2px 10px #000; background:linear-gradient(transparent, rgba(0,0,0,.65)); }
+  #score { font-size:150px; font-weight:800; line-height:.95; } #grade { font-size:34px; font-weight:700; letter-spacing:2px; }
+  #status { position:absolute; left:0; right:0; bottom:calc(86px + env(safe-area-inset-bottom)); padding:14px; text-align:center; font-size:46px; font-weight:800; text-shadow:0 2px 10px #000; background:linear-gradient(transparent, rgba(0,0,0,.65)); }
   #bar { position:absolute; left:0; right:0; bottom:0; padding:10px 10px calc(10px + env(safe-area-inset-bottom)); display:flex; gap:8px; background:rgba(0,0,0,.75); }
   button { font:inherit; font-weight:600; color:var(--ink); background:#352f47; border:0; border-radius:12px; min-height:56px; padding:8px 12px; flex:1; }
   button:disabled { opacity:.35; } button.primary { background:var(--hot); } button.small { min-height:40px; flex:none; }
@@ -73,6 +73,11 @@
   <div class="row"><label><input type="checkbox" id="gap" checked> 每次动作之间留一小节回位</label></div>
   <div class="row"><label><input type="checkbox" id="voice" checked> 语音报分</label></div>
   <p class="note">点"录动作"或"跟跳"后有一段准备时间，用来走回原位。录制只录一个四拍小节。</p>
+  <h2>数据采集（发给 Claude 调打分用）</h2>
+  <div class="row"><label>这一轮我实际在做：<select id="intent" style="font:inherit;background:#000;color:var(--ink);border:1px solid #3a3549;border-radius:8px;padding:8px">
+    <option value="follow">认真跟目标动作</option><option value="other">故意跳别的动作</option><option value="still">站着不动 / 随便晃</option></select></label></div>
+  <div class="row"><button id="btnExport" class="small">导出数据</button><button id="btnClear" class="small">清空记录</button><span class="tag">已记录 <b id="logN">0</b> 次跟跳</span></div>
+  <p class="note" id="expMsg">每轮跟跳前先在上面选好"实际在做什么"，这样数据才带正确的标签。</p>
   <h2>参考动作（点选作为目标）</h2>
   <div class="row"><input type="text" id="mname" placeholder="下一个动作的名字" style="width:200px"></div>
   <ul class="moves" id="moves"></ul>
@@ -185,10 +190,12 @@ const video = $('video'), overlay = $('overlay'), octx = overlay.getContext('2d'
 const MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
 let landmarker = null, actx = null, moves = [], sel = -1, front = true, stream = null;
 let mode = 'idle', t0 = 0, barDur = 2.4, pre = 3, nextBeat = 0, beatNo = 0, curBar = -1, samples = [], lastVideoTime = -1, stats = null;
-const fpsBuf = [];
+const fpsBuf = [], log = [];
+const r4 = v => Math.round(v*1e4)/1e4, packLm = lm => lm.map(q => [r4(q.x), r4(q.y), r4(q.z || 0), Math.round((q.visibility ?? 1)*100)/100]);
+const rawOf = ss => ss.map(s => ({ p:r4(s.p), lm:s.lm }));
 
-try { const s = JSON.parse(localStorage.getItem('danceDemoMoves') || '[]'); moves = s.map(m => ({ ...m, act:activity(m.F) })); if (moves.length) sel = 0; } catch (e) {}
-function save() { try { localStorage.setItem('danceDemoMoves', JSON.stringify(moves.map(({name,F,G}) => ({name,F,G})))); } catch (e) {} }
+try { const s = JSON.parse(localStorage.getItem('groovyMovesV2') || '[]'); moves = s.map(m => ({ ...m, act:activity(m.F) })); if (moves.length) sel = 0; } catch (e) {}
+function save() { try { localStorage.setItem('groovyMovesV2', JSON.stringify(moves.map(({name,F,G,raw}) => ({name,F,G,raw})))); } catch (e) {} }
 function say(t) { $('status').textContent = t; }
 function speak(t) { try { if (!$('voice').checked || !window.speechSynthesis) return; const u = new SpeechSynthesisUtterance(t); u.lang = 'zh-CN'; u.rate = 1.2; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch (e) {} }
 function isDo(bar) { if (mode === 'record') return bar === pre; if (mode !== 'follow' || bar < pre) return false; return $('gap').checked ? (bar-pre)%2 === 0 : true; }
@@ -235,11 +242,11 @@ function finishRecord() {
   const r = resample(samples, N); 
   if (!r) { stop('没录到足够的画面，确认全身入镜后重试'); return; }
   const name = $('mname').value.trim() || '动作'+(moves.length+1);
-  moves.push({ name, F:r.F, G:r.G, act:activity(r.F) }); sel = moves.length-1; $('mname').value = ''; save(); renderMoves();
+  moves.push({ name, F:r.F, G:r.G, raw:rawOf(samples), act:activity(r.F) }); sel = moves.length-1; $('mname').value = ''; save(); renderMoves();
   stop(`已录「${name}」`); speak('录好了');
 }
 function evaluateBar() {
-  const r = resample(samples, N); samples = [];
+  const r = resample(samples, N), rawS = rawOf(samples); samples = [];
   if (!r) { say('这一次没检测到人'); return; }
   const res = moves.map(m => scoreMove(r.F, m.F, m.act)), t = res[sel];
   $('score').textContent = Math.round(t.total); $('grade').textContent = gradeOf(t.total);
@@ -250,6 +257,8 @@ function evaluateBar() {
   $('detail').textContent = `目标动作最佳对齐偏移：${t.shift > 0 ? '晚 ' : t.shift < 0 ? '早 ' : ''}${Math.abs(Math.round(t.shift*barDur/N*1000))}ms`;
   stats.n++; if (top === sel) stats.top++; stats.tSum += t.total; res.forEach((x,i) => { if (i !== sel) stats.oSum[i] = (stats.oSum[i]||0)+x.total; });
   stats.hist.push(Math.round(t.total)); renderStats();
+  log.push({ t:Date.now(), target:moves[sel].name, intent:$('intent').value, bpm:Math.round(240/barDur), scores:res.map((x,i) => ({ move:moves[i].name, total:r4(x.total), pose:r4(x.pose), motion:r4(x.motion), shift:x.shift })), raw:rawS });
+  $('logN').textContent = log.length;
 }
 
 // ---------- 画面 ----------
@@ -307,7 +316,7 @@ function loop() {
   drawUser(lm); frameCheck(lm);
   if (lm && mode !== 'idle' && isDo(curBar)) {
     const asp = video.videoWidth/video.videoHeight, p = (actx.currentTime-t0)/barDur-curBar;
-    if (p >= 0 && p < 1) samples.push({ p, f:extract(lm,asp), g:ghostPts(lm,asp) });
+    if (p >= 0 && p < 1) samples.push({ p, f:extract(lm,asp), g:ghostPts(lm,asp), lm:packLm(lm) });
   }
 }
 
@@ -335,6 +344,18 @@ $('btnFlip').onclick = async () => { front = !front; try { await openCamera(); }
 $('btnRec').onclick = () => start('record');
 $('btnFollow').onclick = () => { resetStats(); start('follow'); };
 $('btnStop').onclick = () => stop('已停止。点"设置"看区分度');
+$('btnClear').onclick = () => { log.length = 0; $('logN').textContent = 0; $('expMsg').textContent = '记录已清空'; };
+$('btnExport').onclick = async () => {
+  const data = { version:1, exportedAt:new Date().toISOString(), ua:navigator.userAgent, N, front, video:{ w:video.videoWidth, h:video.videoHeight },
+    moves:moves.map(({name,F,raw}) => ({ name, F, raw:raw || null })), attempts:log };
+  const name = 'groovydance-data-' + new Date().toISOString().slice(0,19).replace(/[:T]/g,'-') + '.json';
+  const blob = new Blob([JSON.stringify(data)], { type:'application/json' });
+  try { const file = new File([blob], name, { type:'application/json' });
+    if (navigator.canShare && navigator.canShare({ files:[file] })) { await navigator.share({ files:[file] }); $('expMsg').textContent = '已打开分享面板：选"存储到文件"或隔空投送到 Mac'; return; }
+  } catch (e) { if (e && e.name === 'AbortError') return; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  $('expMsg').textContent = '已下载 ' + name + '（' + Math.round(blob.size/1024) + ' KB）';
+};
 $('btnSheet').onclick = () => $('sheet').classList.add('open');
 $('btnClose').onclick = () => $('sheet').classList.remove('open');
 renderMoves(); resetStats(); loop();
