@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>GroovyDance 识别原型（手机版）</title>
+<title>GroovyDance 识别原型 v3</title>
 <style>
   :root { --ink:#f2eefc; --dim:#b9b2cc; --hot:#ff4f8b; --cool:#3fd0c9; --warn:#ffc857; --panel:#1f1c29; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -16,9 +16,9 @@
   .dot.on { background:var(--cool); } .dot.on.b4 { background:var(--hot); }
   .tag { background:rgba(0,0,0,.6); padding:3px 9px; border-radius:8px; font-size:13px; color:var(--dim); }
   #frame.ok { color:#7CFFB2; } #frame.bad { color:var(--warn); }
-  #ghost { position:absolute; right:8px; top:calc(max(10px, env(safe-area-inset-top)) + 84px); width:54vw; max-width:360px; aspect-ratio:1; background:rgba(0,0,0,.45); border-radius:14px; }
+  #ghost { position:absolute; right:8px; top:calc(max(10px, env(safe-area-inset-top)) + 84px); width:40vw; max-width:300px; aspect-ratio:1; background:rgba(0,0,0,.28); border-radius:14px; }
   #big { position:absolute; left:12px; top:calc(max(10px, env(safe-area-inset-top)) + 84px); text-shadow:0 3px 12px #000; }
-  #score { font-size:150px; font-weight:800; line-height:.95; } #grade { font-size:34px; font-weight:700; letter-spacing:2px; }
+  #score { font-size:104px; font-weight:800; line-height:.95; } #grade { font-size:34px; font-weight:700; letter-spacing:2px; }
   #status { position:absolute; left:0; right:0; bottom:calc(86px + env(safe-area-inset-bottom)); padding:14px; text-align:center; font-size:46px; font-weight:800; text-shadow:0 2px 10px #000; background:linear-gradient(transparent, rgba(0,0,0,.65)); }
   #bar { position:absolute; left:0; right:0; bottom:0; padding:10px 10px calc(10px + env(safe-area-inset-bottom)); display:flex; gap:8px; background:rgba(0,0,0,.75); }
   button { font:inherit; font-weight:600; color:var(--ink); background:#352f47; border:0; border-radius:12px; min-height:56px; padding:8px 12px; flex:1; }
@@ -58,7 +58,7 @@
     <button id="btnStop" disabled>■ 停</button>
   </div>
   <div id="hello">
-    <h1 style="margin:0">GroovyDance 识别原型</h1>
+    <h1 style="margin:0">GroovyDance 识别原型 v3</h1>
     <p>把手机竖着立稳，屏幕朝向自己。点下面的按钮后退到全身入镜，顶部会提示是否拍全。量一下这时你离手机多远。</p>
     <button class="primary" id="btnCam">打开摄像头</button>
     <p id="helloMsg"></p>
@@ -93,93 +93,60 @@
 </div>
 
 <script id="core">
-// ---------- 纯计算部分（不依赖浏览器，可单独测试） ----------
-// 骨骼：[起点, 终点, 基础权重]。'mh' = 两髋中点，'ms' = 两肩中点。索引为 MediaPipe Pose 的 33 点编号。
-const BONES = [[11,13,1],[13,15,1],[12,14,1],[14,16,1],[23,25,1],[25,27,1],[24,26,1],[26,28,1],['mh','ms',0.7],['ms',0,0.5]];
-const GHOST_IDX = [0,11,12,13,14,15,16,23,24,25,26,27,28];
+// ---------- 纯计算部分 v3（不依赖浏览器，可单独测试） ----------
+// v3：改为比较"关节相对髋部的位置轨迹"。比 v2 的骨骼方向更能反映动作幅度、腿部开合和身体转向。
+const GHOST_IDX = [0,11,12,13,14,15,16,23,24,25,26,27,28];   // 参与打分和画火柴人的关键点（MediaPipe 33 点编号）
 const GHOST_LINKS = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28]];
-const N = 32;        // 每小节重采样成 N 个时间点
-const MAX_SHIFT = 6; // 允许整体早/晚的采样点数（100 BPM 时约 ±450ms，用来吸收摄像头传输延迟）
+const JW = [0.4, 0.6,0.6, 0.7,0.7, 1,1, 0.4,0.4, 0.7,0.7, 1,1];  // 各关键点基础权重：手腕脚踝最高
+const ROOT_W = 1;     // 髋部整体位移（跳、蹲、跨步）的权重
+const N = 32;         // 每小节重采样成 N 个时间点
+const MAX_SHIFT = 6;  // 允许整体早/晚的采样点数（100 BPM 时约 ±450ms）
+const A0 = 0.2, RMAX = 1.0, W0 = 0.15, AMP_REF = 0.3; // 打分常数，单位是"躯干长度"
+const CAL_LO = 28, CAL_HI = 80; // 显示分数的线性校准：原始分 28 以下记 0，80 以上记 100（按 12 月 2 日的真人数据定的）
 
-function P(lm, i, asp) {
-  if (i === 'mh' || i === 'ms') {
-    const a = i === 'mh' ? lm[23] : lm[11], b = i === 'mh' ? lm[24] : lm[12];
-    return { x:(a.x+b.x)/2*asp, y:(a.y+b.y)/2, v:Math.min(a.visibility ?? 1, b.visibility ?? 1) };
-  }
-  const p = lm[i]; return { x:p.x*asp, y:p.y, v:p.visibility ?? 1 };
-}
-// 一帧关键点 -> 特征：各骨骼的单位方向向量 + 髋部中心位置 + 躯干长度
+// 一帧关键点 -> 特征：各关键点相对髋部中心的位置、髋部中心位置、躯干长度（都还没归一化）
 function extract(lm, asp) {
-  const bones = BONES.map(([a,b]) => {
-    const A = P(lm,a,asp), B = P(lm,b,asp), dx = B.x-A.x, dy = B.y-A.y, L = Math.hypot(dx,dy) || 1e-6;
-    return { x:dx/L, y:dy/L, v:Math.min(A.v,B.v) };
-  });
-  const mh = P(lm,'mh',asp), ms = P(lm,'ms',asp);
-  return { bones, root:{ x:mh.x, y:mh.y, T:Math.hypot(ms.x-mh.x, ms.y-mh.y) || 1e-6 } };
+  const hx = (lm[23].x+lm[24].x)/2*asp, hy = (lm[23].y+lm[24].y)/2, sx = (lm[11].x+lm[12].x)/2*asp, sy = (lm[11].y+lm[12].y)/2;
+  return { pts: GHOST_IDX.map(i => [lm[i].x*asp-hx, lm[i].y-hy]), root:[hx,hy], T: Math.hypot(sx-hx, sy-hy) || 1e-6 };
 }
 function ghostPts(lm, asp) { return GHOST_IDX.map(i => [lm[i].x*asp, lm[i].y]); }
 function lerp(a,b,u){ return a+(b-a)*u; }
-// samples: [{p: 小节内相位 0..1, f: 特征, g: 画火柴人用的点}]，按 p 升序
+// samples: [{p: 小节内相位 0..1, f: 特征, g: 画火柴人用的点}]，按 p 升序。输出按整小节的平均躯干长度归一化。
 function resample(samples, n) {
   if (samples.length < 6) return null;
-  const F = [], G = []; let j = 0;
+  const F = [], G = []; let j = 0, T = 0;
+  for (const s of samples) T += s.f.T; T /= samples.length;
   for (let k = 0; k < n; k++) {
     const t = (k+0.5)/n;
     while (j < samples.length-2 && samples[j+1].p < t) j++;
-    const a = samples[j], b = samples[j+1];
-    const u = Math.max(0, Math.min(1, (t-a.p)/((b.p-a.p) || 1e-6)));
-    F.push({
-      bones: a.f.bones.map((ba,i) => { const bb = b.f.bones[i]; const x = lerp(ba.x,bb.x,u), y = lerp(ba.y,bb.y,u), L = Math.hypot(x,y) || 1e-6; return { x:x/L, y:y/L, v:Math.min(ba.v,bb.v) }; }),
-      root: { x:lerp(a.f.root.x,b.f.root.x,u), y:lerp(a.f.root.y,b.f.root.y,u), T:lerp(a.f.root.T,b.f.root.T,u) }
-    });
-    G.push(a.g.map((pa,i) => [lerp(pa[0],b.g[i][0],u), lerp(pa[1],b.g[i][1],u)]));
+    const a = samples[j], b = samples[j+1], u = Math.max(0, Math.min(1, (t-a.p)/((b.p-a.p) || 1e-6)));
+    const pts = a.f.pts.map((pa,i) => [lerp(pa[0],b.f.pts[i][0],u)/T, lerp(pa[1],b.f.pts[i][1],u)/T]);
+    pts.push([lerp(a.f.root[0],b.f.root[0],u)/T, lerp(a.f.root[1],b.f.root[1],u)/T]); // 最后一个"点"是髋部中心
+    F.push(pts); G.push(a.g.map((pa,i) => [lerp(pa[0],b.g[i][0],u), lerp(pa[1],b.g[i][1],u)]));
   }
+  const m = F[0].length-1; let mx = 0, my = 0; for (const f of F) { mx += f[m][0]; my += f[m][1]; } mx /= n; my /= n;
+  for (const f of F) { f[m][0] -= mx; f[m][1] -= my; }  // 髋部只保留相对本小节平均位置的位移
   return { F, G };
 }
-function meanRoot(F) { let x=0,y=0,T=0; for (const f of F){ x+=f.root.x; y+=f.root.y; T+=f.root.T; } const n=F.length; return { x:x/n, y:y/n, T:T/n }; }
-// 参考动作里每根骨骼"动了多少"(0..1)。动得多的骨骼在打分里更重要，否则站着不动也能蹭到腿和躯干的分。
+function smooth(F) { return F.map((f,i) => { const a = F[Math.max(0,i-1)], c = F[Math.min(F.length-1,i+1)]; return f.map((p,k) => [(a[k][0]+p[0]+c[k][0])/3, (a[k][1]+p[1]+c[k][1])/3]); }); }
+// 参考动作里每个点的运动幅度（均方根，单位：躯干长度）
 function activity(F) {
-  const act = BONES.map((_,b) => { let x=0,y=0; for (const f of F){ x+=f.bones[b].x; y+=f.bones[b].y; } const R = Math.hypot(x,y)/F.length; return Math.min(1,(1-R)*6); });
-  const m = meanRoot(F); let s = 0; for (const f of F) s += ((f.root.x-m.x)**2 + (f.root.y-m.y)**2)/(m.T*m.T);
-  return { bones:act, root:Math.min(1, Math.sqrt(s/F.length)/0.15) };
+  F = smooth(F); const J = F[0].length;
+  return Array.from({length:J}, (_,k) => { let mx=0,my=0; for (const f of F){ mx+=f[k][0]; my+=f[k][1]; } mx/=F.length; my/=F.length; let s=0; for (const f of F) s += (f[k][0]-mx)**2+(f[k][1]-my)**2; return Math.sqrt(s/F.length); });
 }
-function scoreAt(U, R, act, s) {
-  const mu = meanRoot(U), mr = meanRoot(R), K = 4;
-  let ps=0, pw=0, num=0, du2=0, dr2=0;
-  for (let i = 0; i < N; i++) {
-    const j = i+s; if (j < 0 || j >= N) continue;
-    for (let b = 0; b < BONES.length; b++) {
-      const u = U[j].bones[b], r = R[i].bones[b];
-      const w = BONES[b][2]*(0.25+act.bones[b])*(Math.min(u.v,r.v) > 0.5 ? 1 : 0.25);
-      ps += w*Math.max(0, u.x*r.x+u.y*r.y); pw += w;
-    }
-    const ux=(U[j].root.x-mu.x)/mu.T, uy=(U[j].root.y-mu.y)/mu.T, rx=(R[i].root.x-mr.x)/mr.T, ry=(R[i].root.y-mr.y)/mr.T;
-    const wr = 0.25+act.root; ps += wr*Math.max(0, 1-Math.hypot(ux-rx,uy-ry)/0.5); pw += wr;
-    if (j+K < N && i+K < N) {
-      for (let b = 0; b < BONES.length; b++) {
-        const w = BONES[b][2]*(0.25+act.bones[b]);
-        const ax=U[j+K].bones[b].x-U[j].bones[b].x, ay=U[j+K].bones[b].y-U[j].bones[b].y, bx=R[i+K].bones[b].x-R[i].bones[b].x, by=R[i+K].bones[b].y-R[i].bones[b].y;
-        num += w*(ax*bx+ay*by); du2 += w*(ax*ax+ay*ay); dr2 += w*(bx*bx+by*by);
-      }
-      const ax=(U[j+K].root.x-U[j].root.x)/mu.T, ay=(U[j+K].root.y-U[j].root.y)/mu.T, bx=(R[i+K].root.x-R[i].root.x)/mr.T, by=(R[i+K].root.y-R[i].root.y)/mr.T;
-      num += wr*(ax*bx+ay*by); du2 += wr*(ax*ax+ay*ay); dr2 += wr*(bx*bx+by*by);
-    }
+function scoreAt(U, R, amp, s) {
+  const J = R[0].length; let sw = 0, sq = 0, cnt = 0; const e2 = new Array(J).fill(0);
+  for (let i = 0; i < N; i++) { const j = i+s; if (j < 0 || j >= N) continue; cnt++; for (let k = 0; k < J; k++) e2[k] += (U[j][k][0]-R[i][k][0])**2+(U[j][k][1]-R[i][k][1])**2; }
+  for (let k = 0; k < J; k++) {
+    const err = Math.sqrt(e2[k]/cnt), q = Math.max(0, 1-(err/(amp[k]+A0))/RMAX);  // 误差相对"该点本身动多大"来衡量
+    const w = (k < J-1 ? JW[k] : ROOT_W)*(W0+Math.min(1, amp[k]/AMP_REF));           // 参考动作里动得多的点更重要
+    sq += w*q; sw += w;
   }
-  const pose = Math.max(0, Math.min(1, (ps/pw-0.4)/0.5));
-  let motion;
-  if (dr2 < 1e-4) motion = pose; // 参考动作基本是静止造型：只看姿态
-  else { const corr = Math.max(0, num/Math.sqrt(du2*dr2+1e-12)); const amp = Math.sqrt(Math.min(du2,dr2)/Math.max(du2,dr2,1e-12)); motion = corr*(0.5+0.5*amp); }
-  return { total:100*(0.5*pose+0.5*motion), pose:100*pose, motion:100*motion, shift:s };
+  const raw = 100*sq/sw; return { total:Math.max(0, Math.min(100, (raw-CAL_LO)/(CAL_HI-CAL_LO)*100)), raw, shift:s };
 }
-// 三点滑动平均，压掉关键点抖动
-function smooth(F) {
-  return F.map((f,i) => { const a = F[Math.max(0,i-1)], c = F[Math.min(F.length-1,i+1)];
-    return { bones: f.bones.map((b,k) => { const x = a.bones[k].x+b.x+c.bones[k].x, y = a.bones[k].y+b.y+c.bones[k].y, L = Math.hypot(x,y) || 1e-6; return { x:x/L, y:y/L, v:b.v }; }),
-             root: { x:(a.root.x+f.root.x+c.root.x)/3, y:(a.root.y+f.root.y+c.root.y)/3, T:(a.root.T+f.root.T+c.root.T)/3 } }; });
-}
-function scoreMove(U, R, act) { U = smooth(U); R = smooth(R); let best = null; for (let s = -MAX_SHIFT; s <= MAX_SHIFT; s++) { const r = scoreAt(U,R,act,s); if (!best || r.total > best.total) best = r; } return best; }
+function scoreMove(U, R, amp) { U = smooth(U); R = smooth(R); let best = null; for (let s = -MAX_SHIFT; s <= MAX_SHIFT; s++) { const r = scoreAt(U,R,amp,s); if (!best || r.raw > best.raw) best = r; } return best; }
 function gradeOf(t) { return t >= 85 ? 'PERFECT' : t >= 70 ? 'GREAT' : t >= 50 ? 'OK' : 'MISS'; }
-if (typeof module !== 'undefined') module.exports = { BONES, N, extract, ghostPts, resample, activity, scoreMove, smooth, gradeOf };
+if (typeof module !== 'undefined') module.exports = { GHOST_IDX, N, extract, ghostPts, resample, activity, scoreMove, smooth, gradeOf };
 </script>
 
 <script type="module">
@@ -194,8 +161,8 @@ const fpsBuf = [], log = [];
 const r4 = v => Math.round(v*1e4)/1e4, packLm = lm => lm.map(q => [r4(q.x), r4(q.y), r4(q.z || 0), Math.round((q.visibility ?? 1)*100)/100]);
 const rawOf = ss => ss.map(s => ({ p:r4(s.p), lm:s.lm }));
 
-try { const s = JSON.parse(localStorage.getItem('groovyMovesV2') || '[]'); moves = s.map(m => ({ ...m, act:activity(m.F) })); if (moves.length) sel = 0; } catch (e) {}
-function save() { try { localStorage.setItem('groovyMovesV2', JSON.stringify(moves.map(({name,F,G,raw}) => ({name,F,G,raw})))); } catch (e) {} }
+try { const s = JSON.parse(localStorage.getItem('groovyMovesV3') || '[]'); moves = s.map(m => ({ ...m, act:activity(m.F) })); if (moves.length) sel = 0; } catch (e) {}
+function save() { try { localStorage.setItem('groovyMovesV3', JSON.stringify(moves.map(({name,F,G,raw}) => ({name,F,G,raw})))); } catch (e) {} }
 function say(t) { $('status').textContent = t; }
 function speak(t) { try { if (!$('voice').checked || !window.speechSynthesis) return; const u = new SpeechSynthesisUtterance(t); u.lang = 'zh-CN'; u.rate = 1.2; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch (e) {} }
 function isDo(bar) { if (mode === 'record') return bar === pre; if (mode !== 'follow' || bar < pre) return false; return $('gap').checked ? (bar-pre)%2 === 0 : true; }
@@ -253,11 +220,11 @@ function evaluateBar() {
   $('score').style.color = t.total >= 70 ? 'var(--cool)' : t.total >= 50 ? 'var(--warn)' : 'var(--hot)';
   speak(String(Math.round(t.total)));
   const top = res.reduce((a,x,i) => x.total > res[a].total ? i : a, 0);
-  $('conf').innerHTML = '<tr><th>动作</th><th>总分</th><th>姿态</th><th>运动</th></tr>' + res.map((x,i) => `<tr class="${i===sel?'target':''} ${i===top?'top':''}"><td>${moves[i].name.replace(/[<&]/g,'')}${i===sel?'（目标）':''}</td><td>${x.total.toFixed(0)}</td><td>${x.pose.toFixed(0)}</td><td>${x.motion.toFixed(0)}</td></tr>`).join('');
+  $('conf').innerHTML = '<tr><th>动作</th><th>得分</th><th>原始分</th><th>偏移</th></tr>' + res.map((x,i) => `<tr class="${i===sel?'target':''} ${i===top?'top':''}"><td>${moves[i].name.replace(/[<&]/g,'')}${i===sel?'（目标）':''}</td><td>${x.total.toFixed(0)}</td><td>${x.raw.toFixed(0)}</td><td>${Math.round(x.shift*barDur/N*1000)}ms</td></tr>`).join('');
   $('detail').textContent = `目标动作最佳对齐偏移：${t.shift > 0 ? '晚 ' : t.shift < 0 ? '早 ' : ''}${Math.abs(Math.round(t.shift*barDur/N*1000))}ms`;
   stats.n++; if (top === sel) stats.top++; stats.tSum += t.total; res.forEach((x,i) => { if (i !== sel) stats.oSum[i] = (stats.oSum[i]||0)+x.total; });
   stats.hist.push(Math.round(t.total)); renderStats();
-  log.push({ t:Date.now(), target:moves[sel].name, intent:$('intent').value, bpm:Math.round(240/barDur), scores:res.map((x,i) => ({ move:moves[i].name, total:r4(x.total), pose:r4(x.pose), motion:r4(x.motion), shift:x.shift })), raw:rawS });
+  log.push({ t:Date.now(), target:moves[sel].name, intent:$('intent').value, bpm:Math.round(240/barDur), scores:res.map((x,i) => ({ move:moves[i].name, total:r4(x.total), raw:r4(x.raw), shift:x.shift })), raw:rawS });
   $('logN').textContent = log.length;
 }
 
@@ -346,8 +313,8 @@ $('btnFollow').onclick = () => { resetStats(); start('follow'); };
 $('btnStop').onclick = () => stop('已停止。点"设置"看区分度');
 $('btnClear').onclick = () => { log.length = 0; $('logN').textContent = 0; $('expMsg').textContent = '记录已清空'; };
 $('btnExport').onclick = async () => {
-  const data = { version:1, exportedAt:new Date().toISOString(), ua:navigator.userAgent, N, front, video:{ w:video.videoWidth, h:video.videoHeight },
-    moves:moves.map(({name,F,raw}) => ({ name, F, raw:raw || null })), attempts:log };
+  const data = { version:3, exportedAt:new Date().toISOString(), ua:navigator.userAgent, N, front, video:{ w:video.videoWidth, h:video.videoHeight },
+    moves:moves.map(({name,raw}) => ({ name, raw:raw || null })), attempts:log };
   const name = 'groovydance-data-' + new Date().toISOString().slice(0,19).replace(/[:T]/g,'-') + '.json';
   const blob = new Blob([JSON.stringify(data)], { type:'application/json' });
   try { const file = new File([blob], name, { type:'application/json' });
