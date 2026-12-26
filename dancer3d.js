@@ -1,5 +1,5 @@
 // GroovyDance 角色原型 2：舞台、角色、镜头，以及从角色动画生成评分用的参考动作。
-// 页面主脚本通过 window.G3D 调用。extract / ghostPts / resample / activity / N 来自页面里的评分核心脚本。
+// 页面主脚本通过 window.G3D 调用。extract / ghostPts / resample / activity / N 来自页面里的评分核心脚本，tr 来自页面里的语言脚本。
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
@@ -11,7 +11,7 @@ const HEIGHT = 4.5; // 角色在场景里的身高（场景单位）
 // 可以跟跳的动作：每个是角色动画里的一小节
 const MOVE_DEFS = [
   { clip: 'ymcaA', label: 'Y-M' }, { clip: 'ymcaB', label: 'C-A' },
-  { clip: 'armsA', label: '手臂 1' }, { clip: 'armsB', label: '手臂 2' }, { clip: 'armsC', label: '手臂 3' },
+  { clip: 'armsA', label: tr('mv_arms', 1) }, { clip: 'armsB', label: tr('mv_arms', 2) }, { clip: 'armsC', label: tr('mv_arms', 3) },
 ];
 // MediaPipe 关键点编号 → 角色骨骼。玩家像照镜子一样跟跳，所以玩家的左侧对应角色的右侧，横坐标取反。
 const BONE = { 0: ['Head', 'HeadTop_End'], 11: ['RightArm'], 12: ['LeftArm'], 13: ['RightForeArm'], 14: ['LeftForeArm'], 15: ['RightHand'], 16: ['LeftHand'],
@@ -86,8 +86,8 @@ G3D.ready = (async () => {
     mixer.addEventListener('finished', () => { if (busy) groove(); });
     G3D.moves = MOVE_DEFS.filter(d => clips[d.clip]).map(buildMove);
     mixer.stopAllAction(); cur = null; groove();
-    G3D.loaded = true; msg('3D 已就绪');
-  } catch (e) { G3D.failed = true; msg('3D 角色加载失败：' + (e && e.message || e)); }
+    G3D.loaded = true; msg(tr('m_3dready'));
+  } catch (e) { G3D.failed = true; msg(tr('m_3dfail', e && e.message || e)); }
 })();
 
 // ---------- 镜头 ----------
